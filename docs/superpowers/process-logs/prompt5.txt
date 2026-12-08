@@ -1,0 +1,6 @@
+Codex 第 3 轮（最终）复审结果：两条 Medium 确认已修，没有其他实质问题，只剩一条 Low：
+**Low — The two new overflow tests hard-code Python’s 4,300-digit default.** With `PYTHONINTMAXSTRDIGITS=0` or a higher limit, the save succeeds and both tests fail. With a lower limit, the fixture fails to load. Set and restore a known digit limit within the tests, and skip them on interpreters without that setting. [CLI test](/workspace/superpowers-demo/tests/test_cli.py:271) · [Store test](/workspace/superpowers-demo/tests/test_store.py:278)
+
+Both Medium findings are fixed. Read-only checks confirmed that `is_symlink()` raising `PermissionError` produces `cannot read`, and that an overflowing `next_id` produces `cannot write` before any filesystem mutation. Both paths exit 1. No other substantive issues found.
+
+请修这条 Low（测试里用 sys.set_int_max_str_digits 设置并在 finally/fixture 里恢复已知上限，没有该 API 的解释器跳过），并在 docs/superpowers/PROCESS.md 追加 "Codex review round 3" 一节，如实记录，提交一次。授权同上（本地 commit，不含 .process-logs/；禁止 push/gh/网络）。测试用 PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q，汇报真实输出。

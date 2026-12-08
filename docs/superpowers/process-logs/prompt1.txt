@@ -1,0 +1,13 @@
+你正在 /workspace/superpowers-demo 这个空的 git 仓库里，目标是用 superpowers 插件的完整流程开发一个小示例，用来展示这套流程。
+
+产品设定（用户已经确认，你不需要再向用户提问；凡是 brainstorming 流程里需要用户回答、确认的地方，请按这个设定自行做合理决定，并把每个决定和理由记录在 spec 里的 "Decisions (made autonomously)" 一节）：
+- 一个命令行待办清单工具 `todo`，仅用 Python 3 标准库（argparse、json、pathlib、datetime），测试用 pytest。
+- 命令：add <text> [--due YYYY-MM-DD]、list [--all|--done|--pending]、done <id>、remove <id>、clear-done。
+- 数据存在 JSON 文件，路径默认 ~/.todo.json，可用环境变量 TODO_FILE 或 --file 覆盖。写入要原子（临时文件再 rename）。
+- 代码布局：src/todo_cli/ 包 + tests/ + pyproject.toml，`python -m todo_cli` 可运行。
+- 保持简单，不要过度设计（YAGNI）。
+
+本阶段（第 1 阶段）只做：
+1. 使用 superpowers:brainstorming skill 走完 brainstorm，并写出 design/spec 文档，保存到 docs/superpowers/specs/（文件名按 skill 约定）。
+2. 使用 superpowers:writing-plans skill 写出实现计划，保存到 docs/superpowers/plans/。
+先不要写任何实现代码。不要 git commit。完成后列出你调用了哪些 superpowers skill、生成了哪些文件。

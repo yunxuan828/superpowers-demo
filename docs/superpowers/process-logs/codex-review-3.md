@@ -1,0 +1,3 @@
+**Low — The two new overflow tests hard-code Python’s 4,300-digit default.** With `PYTHONINTMAXSTRDIGITS=0` or a higher limit, the save succeeds and both tests fail. With a lower limit, the fixture fails to load. Set and restore a known digit limit within the tests, and skip them on interpreters without that setting. [CLI test](/workspace/superpowers-demo/tests/test_cli.py:271) · [Store test](/workspace/superpowers-demo/tests/test_store.py:278)
+
+Both Medium findings are fixed. Read-only checks confirmed that `is_symlink()` raising `PermissionError` produces `cannot read`, and that an overflowing `next_id` produces `cannot write` before any filesystem mutation. Both paths exit 1. No other substantive issues found.

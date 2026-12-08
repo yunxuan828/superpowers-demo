@@ -1,0 +1,12 @@
+继续第 2 阶段：执行 docs/superpowers/plans/2026-12-08-todo-cli.md 里的实现计划。
+
+授权说明（用户已确认，不需要再问）：
+- 允许在本地 git 仓库里提交（git add / git commit），每个任务一次提交，提交时不要加入 .process-logs/ 目录。git 用户已配置好，不要改 git 配置。
+- 禁止 git push、禁止使用 gh、禁止访问网络、禁止修改 /workspace/superpowers-demo 之外的文件。
+- pytest 已装在虚拟环境里：用 /workspace/superpowers-demo-venv/bin/python -m pytest 运行测试（项目可用 PYTHONPATH=src 或 pip install -e 到该 venv；如果装 -e 需要网络受限就用 PYTHONPATH=src）。
+- 需要用户确认的地方，按计划自行做合理决定并记录。
+
+流程要求：使用 superpowers:subagent-driven-development（或 executing-plans），每个任务都遵循 superpowers:test-driven-development（先写失败的测试、确认失败、再写最小实现、确认通过），任务之间做 review（superpowers:requesting-code-review），收尾用 superpowers:verification-before-completion 实际运行全部测试。
+另外在 docs/superpowers/ 下新增一个 PROCESS.md，记录每个阶段调用了哪个 skill、产出了哪些文件、做了哪些 review 以及结果，内容必须与实际发生的一致。
+同时写一个简短的 README.md（用法 + 如何运行测试）和 .gitignore（含 __pycache__、.pytest_cache、*.egg-info、.process-logs/*.err）。
+完成后汇报：调用的 skill、提交列表、测试的真实输出。
