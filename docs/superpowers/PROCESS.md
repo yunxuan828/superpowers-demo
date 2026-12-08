@@ -228,4 +228,45 @@ $ PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q
 103 passed in 0.25s
 ```
 
-No independent re-review of this commit has been done yet.
+At the time of that commit no independent re-review had been done; Codex
+re-reviewed it in round 2 below.
+
+## Codex review round 2
+
+Codex re-reviewed `56bb8cc`. It confirmed the seven round-1 fixes (with the
+caveats listed below as Low findings) and reported 2 Medium and 3 Low findings,
+no High. The user set the scope: fix both Medium findings in the simplest way;
+leave the three Low findings and record them as known limits.
+
+Skills: `superpowers:receiving-code-review` and
+`superpowers:test-driven-development`, both already loaded in this session
+from round 1 and followed again; the controlling session did the work itself
+with no subagents.
+
+**Verification of the findings.** Both Medium findings were written as tests
+and run against the unchanged code first: 5 new tests failed (103 passed) with
+exactly the tracebacks Codex described — `PermissionError` from
+`Path.is_symlink()` and `ValueError: Exceeds the limit (4300 digits)` from
+`json.dumps`. The three Low findings were assessed by reading the code only;
+they were not reproduced.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | Medium | `is_symlink()` raises `PermissionError` when the parent directory is inaccessible, outside the read-error handler → traceback. A regression introduced by round 1's symlink check | Fixed: the check's `OSError` becomes `StoreError`, so the CLI prints `cannot read` and exits 1. Tests at store and CLI level (`list` and `add`) use a `0000` directory. Spec decision 37 |
+| 2 | Medium | A `next_id` of 4300 nines loads, then `add` pushes it past Python's int-to-string limit and `json.dumps` raises `ValueError` | Fixed the simplest way: `save` turns that `ValueError` into `StoreError` before creating anything; the CLI prints `cannot write` and exits 1 with the file unchanged. `list` on such a file still works. No upper bound was added at load. Spec decision 38 |
+| 3 | Low | The random temp name shortens the longest usable data-file name from 251 to about 242 bytes | Not changed; recorded as a known limit (spec decision 39). From reading the code the failure is an `OSError` from `mkstemp`, which the CLI reports as `cannot write`; this was not tested |
+| 4 | Low | With an extreme umask the final mode is stricter than `0600` (umask `0777` → `0000`) | Not changed; recorded as a known limit (spec decision 40). The tool honours the user's umask |
+| 5 | Low | The symlink check and the read/replace after it are not atomic | Not changed; recorded as a known limit (spec decision 41). The check prevents accidental divergence; it is not a security boundary |
+
+**Result:** commit `3156a31`. After it:
+
+```
+$ PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q
+........................................................................ [ 66%]
+....................................                                     [100%]
+108 passed in 0.27s
+```
+
+The three new inaccessible-directory tests are skipped when the suite runs as root
+or on a non-POSIX system; here they ran (108 passed, none skipped). This
+commit has not been independently re-reviewed.
