@@ -248,6 +248,38 @@ def test_unwritable_directory_exits_1(tmp_path, capsys):
         locked.chmod(0o755)
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs an inaccessible directory"
+)
+@pytest.mark.parametrize("args", [("list",), ("add", "x")])
+def test_inaccessible_directory_exits_1(tmp_path, capsys, args):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+    target = locked / "todo.json"
+    try:
+        code = cli.main(["--file", str(target), *args])
+    finally:
+        locked.chmod(0o755)
+    out, err = capsys.readouterr()
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {target}: ")
+    assert err.count("\n") == 1
+    assert list(locked.iterdir()) == []
+
+
+def test_add_when_next_id_cannot_grow_exits_1(run, path):
+    content = '{"next_id": ' + "9" * 4300 + ', "todos": []}'
+    path.write_text(content, encoding="utf-8")
+    assert run("list") == (0, "No todos.\n", "")
+    code, out, err = run("add", "x")
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot write {path}: ")
+    assert err.count("\n") == 1
+    assert path.read_text(encoding="utf-8") == content
+    assert [p.name for p in path.parent.iterdir()] == ["todo.json"]
+
+
 @pytest.mark.parametrize("target_exists", [True, False])
 @pytest.mark.parametrize("args", [("list",), ("add", "x")])
 def test_symlinked_data_file_exits_1(run, path, tmp_path, args, target_exists):

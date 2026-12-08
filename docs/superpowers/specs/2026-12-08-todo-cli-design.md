@@ -128,13 +128,18 @@ Loading:
   they are.)
 - The path is a symbolic link (dangling or not), or lies under something that
   is not a directory → `StoreError`. Both `load` and `save` refuse symlinks.
+  If the symlink check itself fails (for example the parent directory is not
+  accessible), that is a `StoreError` too.
 
 Saving (atomic): write the JSON to a temporary file in the same directory as
 the target, then `os.replace()` it over the target. The temporary file is made
 with `tempfile.mkstemp` — an unpredictable name (`<name>.XXXXXXXX.tmp`),
 created exclusively and owner-only (`0600`) — and is deleted if anything fails
 before the replace. The data file therefore always ends up `0600`. The parent
-directory is created if missing. Only commands that change state save.
+directory is created if missing. Only commands that change state save. If the
+data cannot be serialised (a number too large for Python to print), `save`
+raises `StoreError` before creating anything, and the CLI reports it as
+`cannot write`.
 
 ### `store.py` interface
 
@@ -255,6 +260,11 @@ something the user agreed to line by line.
 | 34 | A path under a regular file (`somefile/todo.json`) is a `cannot read` error, not an empty list (Codex review round 1; reverses the phase-1 plan's choice). | `list` printed `No todos.` and exited 0 for a path that can never hold a data file. |
 | 35 | `--due` must round-trip through `date.isoformat()` (Codex review round 1). | Python 3.11+ parses week dates such as `2026-W50-4`, which are exactly 10 characters and slipped past the length check. |
 | 36 | `mark_done` still returns `bool`; `done` looks the todo up a second time (Codex review round 1, declined). | The lookup is over a handful of items; changing the return type would ripple through the store interface and its tests for no user-visible gain. |
+| 37 | A failing symlink check (`is_symlink()` raising `OSError`) is a `StoreError` (Codex review round 2). | With an inaccessible parent directory the check added in decision 32 raised `PermissionError` outside the read-error handler and produced a traceback. |
+| 38 | A `next_id` that can no longer be written is reported by `save` as `cannot write`, exit 1, file unchanged; there is no upper bound on `next_id` at load (Codex review round 2; the user asked for the simplest fix). | A `next_id` of 4300 nines loads, but the next `add` makes a 4301-digit number that `json.dumps` refuses. Catching that at serialisation covers every such value, whatever the interpreter's digit limit is. A load-time cap would need a second rule to stop the tool writing a file it then refuses to read. Such a file still lists and completes todos; only `add` fails, until `next_id` is edited by hand. |
+| 39 | Known limit, not fixed: the data file's name can be at most about 242 bytes on a filesystem with 255-byte names (Codex review round 2). | The random temp name is 13 bytes longer than the file name, where the old `.tmp` suffix was 4. A longer name still reads but fails to save with a clean `cannot write` (name too long). Nobody names a todo file that. |
+| 40 | Known limit, not fixed: the final mode is `0600` *minus the process umask* (Codex review round 2). | `mkstemp` asks for `0600` and the umask can strip owner bits; with umask `0777` the file ends up `0000`. That is what the user's umask asks for, and overriding it with `fchmod` would be the surprising behaviour. Decision 31's "always `0600`" holds for any umask that leaves the owner's read/write bits alone. |
+| 41 | Known limit, not fixed: the symlink check and the read/replace that follow it are separate steps (Codex review round 2). | Someone who can modify the directory between the two can still redirect a read, or have a late-planted link replaced on save (its target is left intact). Closing the read side needs `O_NOFOLLOW`, which is not portable; anyone with that access to the directory can already replace the file outright. The check exists to stop accidental divergence (decision 32), not as a security boundary. |
 
 ## Left to the builder
 

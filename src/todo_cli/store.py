@@ -57,7 +57,11 @@ def _validate(data: object) -> dict:
 def _reject_symlink(path: Path) -> None:
     # load() would follow the link but save() would replace the link itself,
     # leaving two diverging copies; refuse rather than pick one.
-    if path.is_symlink():
+    try:
+        is_link = path.is_symlink()
+    except OSError as exc:  # e.g. the parent directory is not accessible
+        raise StoreError(exc.strerror or str(exc)) from exc
+    if is_link:
         raise StoreError("is a symbolic link; use the path of the real file")
 
 
@@ -90,7 +94,12 @@ def load(path: Path) -> dict:
 
 def save(path: Path, data: dict) -> None:
     _reject_symlink(path)
-    text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    try:
+        text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+    except ValueError as exc:
+        # next_id can grow past Python's int-to-str digit limit; nothing has
+        # been written yet, so the existing file is untouched.
+        raise StoreError("a number is too large to write") from exc
     path.parent.mkdir(parents=True, exist_ok=True)
     # mkstemp picks an unpredictable name, creates it exclusively (never
     # following a planted symlink) and owner-only (0600).

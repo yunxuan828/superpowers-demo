@@ -256,6 +256,36 @@ def test_load_path_under_a_regular_file_raises_store_error(tmp_path):
         store.load(blocker / "todo.json")
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs an inaccessible directory"
+)
+def test_load_in_an_inaccessible_directory_raises_store_error(tmp_path):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o000)
+    try:
+        with pytest.raises(store.StoreError):
+            store.load(locked / "todo.json")
+    finally:
+        locked.chmod(0o755)
+
+
+# The largest next_id the default 4300-digit int/str limit lets json.loads read.
+# Adding one todo pushes it to 4301 digits, which json.dumps cannot write.
+NEXT_ID_AT_LIMIT = '{"next_id": ' + "9" * 4300 + ', "todos": []}'
+
+
+def test_save_reports_an_unwritable_number_as_store_error(tmp_path):
+    path = tmp_path / "todo.json"
+    path.write_text(NEXT_ID_AT_LIMIT, encoding="utf-8")
+    data = store.load(path)
+    store.add(data, "a")
+    with pytest.raises(store.StoreError):
+        store.save(path, data)
+    assert path.read_text(encoding="utf-8") == NEXT_ID_AT_LIMIT
+    assert [p.name for p in tmp_path.iterdir()] == ["todo.json"]
+
+
 def test_load_keeps_unknown_keys(tmp_path):
     path = tmp_path / "todo.json"
     data = {"next_id": 2, "todos": [dict(TODO, note="x")]}
