@@ -161,7 +161,7 @@ b71002b docs: add README with usage and test instructions
 
 followed by the commit that adds this file.
 
-### Not done
+### Not done (as of the end of phase 2)
 
 - `superpowers:using-git-worktrees` and
   `superpowers:finishing-a-development-branch` were not run: there is one
@@ -170,3 +170,62 @@ followed by the commit that adds this file.
   `todo` console script declared in `pyproject.toml` is therefore untested.
   `python -m todo_cli` is covered by a subprocess test.
 - `.process-logs/` was never staged or modified.
+
+## Codex review round 1
+
+An independent reviewer (Codex) reviewed all eight commits up to `4affdc8`
+and reported 1 High, 4 Medium and 3 Low findings plus a note on the repository.
+The user set the scope: fix High and Medium, fix two of the Low findings, the
+third optional, and use the simplest option for symlinks (refuse them).
+
+Skills invoked by the controlling session, which did this round itself with
+no subagents:
+
+| Skill | Used for |
+|---|---|
+| `superpowers:receiving-code-review` | Checking each finding against the code before acting on it |
+| `superpowers:test-driven-development` | Regression tests first, watched failing, then the fixes |
+
+**Verification of the findings.** Every claim was turned into a test and run
+against the unchanged code first. All of them reproduced: 34 new or changed
+tests failed (69 passed), each for the reason the review gave — for example
+the planted symlink's target was overwritten with the JSON, the `0600` check
+saw `0644`, `2026-W50-4` was accepted, and the escaped surrogate and the
+5000-digit integer produced `UnicodeEncodeError` / `ValueError` tracebacks. No
+finding was rejected as wrong.
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| 1 | High | Fixed temp name `<name>.tmp` is written through a planted symlink | Fixed: `tempfile.mkstemp` in the target directory (unpredictable name, exclusive create), written through the open descriptor, removed on failure. The stale-`.tmp` test was replaced by two regressions: planted symlink and its target stay intact; a failed replace keeps the original and leaves no temp file. Spec decision 30 |
+| 2 | Medium | A `0600` data file becomes `0644` after a save | Fixed: the data file is always `0600` after a save. Spec decision 31 |
+| 3 | Medium | Load follows a symlinked data file, save replaces the link | Fixed the way the user chose: both refuse a symlink, existing or dangling, with `is a symbolic link; use the path of the real file`. Spec decision 32 |
+| 4 | Medium | Escaped lone surrogates, oversized integers (and deep nesting) crash instead of giving `cannot read` | Fixed: `load` checks the parsed document can be re-encoded as UTF-8 (covers keys and extra fields) and turns the parser's `ValueError` / `RecursionError` into `StoreError`. CLI tests assert exit 1, one stderr line, file unchanged. Spec decision 33 |
+| 5 | Medium | Duplicate ids make `done` / `remove` ambiguous | Fixed: ids must be positive and unique, `next_id` positive. This reverses the phase-2 final review's "leave". Spec decision 33 |
+| 6 | Low | `--due` accepts ISO week dates on newer Pythons | Fixed: the value must equal the parsed date's `isoformat()`; the length check became redundant and was removed. Spec decision 35 |
+| 7 | Low | A path under a regular file is treated as an empty list | Fixed: it is now a `cannot read` error. This reverses a phase-1 plan choice (decision 34). The old "cannot write" test relied on that behaviour, so it was replaced by one that uses a read-only directory; that replacement passed before any code change, because the write-error path already worked |
+| 8 | Low | `done` searches the list twice | Not changed (the user marked it optional). The cost is negligible and changing `mark_done`'s return type would alter the store interface and its tests for no visible gain. Spec decision 36 |
+| 9 | Note | `.process-logs/` is only partly ignored | Not changed, on the user's instruction: the directory is not committed and `.gitignore` stays as it is |
+| 10 | Note | Codex could run only 9 of 71 tests (its sandbox had no writable temp directory) | Not a code problem; the full suite runs here |
+
+One addition beyond the review: `cli.main` now also reports a `StoreError`
+raised by `save` as `cannot write`, so the symlink refusal cannot surface as a
+traceback if a link appears between load and save. No test reaches that
+branch through the CLI, because `load` refuses the link first; `save`'s own
+refusal is tested at the store level.
+
+Known limits of the fixes: only the data file itself is checked for being a
+symlink, not its parent directories, and the check-then-write is not atomic
+(the final `os.replace` does not follow a link, so a late-planted link is
+replaced rather than written through). A file that was deliberately
+group- or world-readable becomes `0600` on the next save.
+
+**Result:** commit `56bb8cc`. After it:
+
+```
+$ PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q
+........................................................................ [ 69%]
+...............................                                          [100%]
+103 passed in 0.25s
+```
+
+No independent re-review of this commit has been done yet.
