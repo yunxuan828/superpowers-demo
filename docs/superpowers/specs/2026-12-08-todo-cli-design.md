@@ -154,7 +154,7 @@ error (argparse usage message, exit 2).
 
 | Command | Behaviour | stdout |
 |---|---|---|
-| `add <text> [--due YYYY-MM-DD]` | Appends a pending todo. `text` is one argument (quote it); surrounding whitespace is stripped. | `Added 3: Buy milk` |
+| `add <text> [--due YYYY-MM-DD]` | Appends a pending todo. `text` is one argument (quote it); every run of whitespace, newlines included, becomes one space and the ends are stripped. | `Added 3: Buy milk` |
 | `list [--all \| --done \| --pending]` | Shows matching todos in id order. Default is `--pending`. The three flags are mutually exclusive. | see below |
 | `done <id>` | Marks the todo done. Already done → no change, still exit 0. | `Done 3: Buy milk` / `Already done 3: Buy milk` |
 | `remove <id>` | Deletes the todo, done or not. | `Removed 3: Buy milk` |
@@ -178,7 +178,7 @@ When nothing matches, `list` prints `No todos.` and exits 0.
 | Unknown id for `done` / `remove` | `todo: no todo with id 7` | 1 |
 | Data file unreadable or malformed | `todo: cannot read <path>: <reason>` | 1 |
 | Data file cannot be written (`OSError`) | `todo: cannot write <path>: <reason>` | 1 |
-| Bad usage: unknown command, missing argument, non-integer id, `--due` not a real `YYYY-MM-DD` date, empty/whitespace-only text, two list flags | argparse usage message | 2 |
+| Bad usage: unknown command, missing argument, non-integer id, `--due` not a real `YYYY-MM-DD` date, empty/whitespace-only text, text that is not valid UTF-8, two list flags | argparse usage message | 2 |
 
 `--due` and `text` are validated with argparse `type=` callables, so bad
 values get argparse's standard message and exit code 2. `--due` is validated
@@ -234,6 +234,8 @@ something the user agreed to line by line.
 | 25 | `load` validates the shape of every todo and that `next_id` is above every id (raised by the builder check). | A hand-edited file with a bad entry should give the documented `cannot read` error, not a traceback, and a low `next_id` would hand out a duplicate id, which decision 3 exists to prevent. |
 | 26 | `.process-logs/` is not part of the project and is never staged. | It was in the repo before this work and is not ours; commits name their files explicitly instead of `git add -A`. |
 | 27 | A zero-byte or whitespace-only data file counts as an empty list (found while planning). | `touch` and `mktemp` produce such files and they hold nothing that could be lost, so refusing them only gets in the way. |
+| 28 | Whitespace runs inside todo text (newlines, tabs, repeated spaces) collapse to one space (added after the final code review, phase 2). | `list` promises one line per todo; a stored newline broke that. Costs a user any deliberate double spaces or tabs. |
+| 29 | Text that cannot be encoded as UTF-8 is a usage error, exit 2 (added after the final code review, phase 2). | A stray non-UTF-8 byte on the command line otherwise crashed `save` with a traceback and left a `.tmp` file behind. |
 
 ## Left to the builder
 
