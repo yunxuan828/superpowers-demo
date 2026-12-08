@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 
 import pytest
 
@@ -113,12 +115,79 @@ def test_save_leaves_no_tmp_file(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["todo.json"]
 
 
-def test_save_overwrites_stale_tmp(tmp_path):
+def test_save_does_not_write_through_a_symlink_at_a_guessable_tmp_name(tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("precious", encoding="utf-8")
+    planted = tmp_path / "todo.json.tmp"
+    planted.symlink_to(victim)
     path = tmp_path / "todo.json"
-    (tmp_path / "todo.json.tmp").write_text("garbage", encoding="utf-8")
     store.save(path, new())
+    assert victim.read_text(encoding="utf-8") == "precious"
+    assert planted.is_symlink()
     assert store.load(path) == new()
+
+
+def test_save_failed_replace_keeps_original_and_leaves_no_tmp(tmp_path, monkeypatch):
+    path = tmp_path / "todo.json"
+    store.save(path, new())
+    original = path.read_bytes()
+    changed = new()
+    store.add(changed, "a")
+
+    def refuse(src, dst):
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(store.os, "replace", refuse)
+    with pytest.raises(OSError):
+        store.save(path, changed)
+    assert path.read_bytes() == original
     assert [p.name for p in tmp_path.iterdir()] == ["todo.json"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
+def test_save_keeps_the_data_file_owner_only(tmp_path):
+    old_umask = os.umask(0o022)
+    try:
+        path = tmp_path / "todo.json"
+        store.save(path, new())
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        data = store.load(path)
+        store.add(data, "a")
+        store.save(path, data)
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    finally:
+        os.umask(old_umask)
+
+
+@pytest.fixture(params=["existing", "dangling"])
+def link(request, tmp_path):
+    """A symlink where the data file should be; returns (link, target)."""
+    target = tmp_path / "real.json"
+    if request.param == "existing":
+        target.write_text(json.dumps({"next_id": 1, "todos": []}), encoding="utf-8")
+    link = tmp_path / "todo.json"
+    link.symlink_to(target)
+    return link, target
+
+
+def test_load_rejects_a_symlinked_data_file(link):
+    path, _ = link
+    with pytest.raises(store.StoreError, match="symbolic link"):
+        store.load(path)
+
+
+def test_save_rejects_a_symlinked_data_file(link):
+    path, target = link
+    before = target.read_bytes() if target.exists() else None
+    data = new()
+    store.add(data, "a")
+    with pytest.raises(store.StoreError, match="symbolic link"):
+        store.save(path, data)
+    assert path.is_symlink()
+    assert (target.read_bytes() if target.exists() else None) == before
+    assert sorted(p.name for p in path.parent.iterdir()) == sorted(
+        ["todo.json"] + (["real.json"] if before is not None else [])
+    )
 
 
 def test_save_creates_parent_directory(tmp_path):
@@ -146,7 +215,19 @@ TODO = {"id": 1, "text": "a", "done": False, "due": None}
         json.dumps({"next_id": 2, "todos": [dict(TODO, done="no")]}),
         json.dumps({"next_id": 2, "todos": [dict(TODO, due=20261210)]}),
         json.dumps({"next_id": 1, "todos": [TODO]}),
+        json.dumps({"next_id": 3, "todos": [TODO, dict(TODO, text="b")]}),  # duplicate id
+        json.dumps({"next_id": 2, "todos": [dict(TODO, id=0)]}),
+        json.dumps({"next_id": 2, "todos": [dict(TODO, id=-1)]}),
+        json.dumps({"next_id": 0, "todos": []}),
+        json.dumps({"next_id": -5, "todos": []}),
+        # json.dumps escapes a lone surrogate as \udXXX, which json.loads accepts
+        json.dumps({"next_id": 2, "todos": [dict(TODO, text="bad\ud800")]}),
+        json.dumps({"next_id": 2, "todos": [dict(TODO, note="bad\ud800")]}),
+        json.dumps({"next_id": 2, "todos": [{**TODO, "bad\ud800": 1}]}),
+        '{"next_id": ' + "9" * 5000 + ', "todos": []}',
+        '{"next_id": 1, "todos": [], "x": ' + "[" * 100000 + "]" * 100000 + "}",
     ],
+    ids=lambda content: content[:60],
 )
 def test_load_malformed_file_raises_and_leaves_it_alone(tmp_path, content):
     path = tmp_path / "todo.json"
@@ -168,11 +249,11 @@ def test_load_directory_raises_store_error(tmp_path):
         store.load(tmp_path)
 
 
-def test_load_path_under_a_regular_file_is_empty_state(tmp_path):
-    # save() is the one that reports this, as "cannot write"
+def test_load_path_under_a_regular_file_raises_store_error(tmp_path):
     blocker = tmp_path / "blocker"
     blocker.write_text("x", encoding="utf-8")
-    assert store.load(blocker / "todo.json") == {"next_id": 1, "todos": []}
+    with pytest.raises(store.StoreError):
+        store.load(blocker / "todo.json")
 
 
 def test_load_keeps_unknown_keys(tmp_path):

@@ -68,7 +68,9 @@ def test_add_rejects_text_that_is_not_utf8(path, capsys):
     assert list(path.parent.iterdir()) == []
 
 
-@pytest.mark.parametrize("due", ["2026-02-30", "20261210", "tomorrow", "2026-1-5"])
+@pytest.mark.parametrize(
+    "due", ["2026-02-30", "20261210", "tomorrow", "2026-1-5", "2026-W50-4"]
+)
 def test_add_rejects_bad_due(path, capsys, due):
     usage_error(capsys, ["--file", str(path), "add", "x", "--due", due])
     assert not path.exists()
@@ -215,15 +217,74 @@ def test_unreadable_file_exits_1(tmp_path, capsys):
     assert err.startswith(f"todo: cannot read {tmp_path}: ")
 
 
-def test_unwritable_file_exits_1(tmp_path, capsys):
+@pytest.mark.parametrize("args", [("list",), ("add", "x")])
+def test_path_under_a_regular_file_exits_1(tmp_path, capsys, args):
     blocker = tmp_path / "blocker"
     blocker.write_text("i am a file", encoding="utf-8")
     target = blocker / "todo.json"
-    code = cli.main(["--file", str(target), "add", "x"])
+    code = cli.main(["--file", str(target), *args])
     out, err = capsys.readouterr()
     assert (code, out) == (1, "")
-    assert err.startswith(f"todo: cannot write {target}: ")
+    assert err.startswith(f"todo: cannot read {target}: ")
     assert blocker.read_text(encoding="utf-8") == "i am a file"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason="needs an unwritable directory"
+)
+def test_unwritable_directory_exits_1(tmp_path, capsys):
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o555)
+    target = locked / "todo.json"
+    try:
+        code = cli.main(["--file", str(target), "add", "x"])
+        out, err = capsys.readouterr()
+        assert (code, out) == (1, "")
+        assert err.startswith(f"todo: cannot write {target}: ")
+        assert err.count("\n") == 1
+        assert list(locked.iterdir()) == []
+    finally:
+        locked.chmod(0o755)
+
+
+@pytest.mark.parametrize("target_exists", [True, False])
+@pytest.mark.parametrize("args", [("list",), ("add", "x")])
+def test_symlinked_data_file_exits_1(run, path, tmp_path, args, target_exists):
+    target = tmp_path / "real.json"
+    content = json.dumps({"next_id": 1, "todos": []})
+    if target_exists:
+        target.write_text(content, encoding="utf-8")
+    path.symlink_to(target)
+    code, out, err = run(*args)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {path}: ")
+    assert "symbolic link" in err
+    assert path.is_symlink()
+    if target_exists:
+        assert target.read_text(encoding="utf-8") == content
+    else:
+        assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        '{"next_id": 2, "todos": [{"id": 1, "text": "bad\\ud800", "done": false, "due": null}]}',
+        '{"next_id": 2, "todos": [{"id": 1, "text": "a", "done": false, "due": null, "x": "\\ud800"}]}',
+        '{"next_id": ' + "9" * 5000 + ', "todos": []}',
+    ],
+    ids=["surrogate-text", "surrogate-extra-field", "huge-integer"],
+)
+@pytest.mark.parametrize("args", [("list", "--all"), ("add", "x"), ("done", "1")])
+def test_undecodable_json_values_exit_1_without_traceback(run, path, content, args):
+    path.write_text(content, encoding="utf-8")
+    code, out, err = run(*args)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {path}: ")
+    assert err.count("\n") == 1
+    assert path.read_text(encoding="utf-8") == content
+    assert [p.name for p in path.parent.iterdir()] == ["todo.json"]
 
 
 def test_python_dash_m_smoke(tmp_path):

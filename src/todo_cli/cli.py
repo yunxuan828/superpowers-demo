@@ -39,12 +39,14 @@ def _text(value: str) -> str:
 
 
 def _due(value: str) -> str:
+    # Newer Pythons also parse "20261210" and week dates like "2026-W50-4";
+    # only the canonical form round-trips.
     try:
-        if len(value) != 10:
-            raise ValueError(value)
-        datetime.date.fromisoformat(value)
+        canonical = datetime.date.fromisoformat(value).isoformat()
     except ValueError:
-        raise argparse.ArgumentTypeError(f"invalid date {value!r}, expected YYYY-MM-DD") from None
+        canonical = None
+    if canonical != value:
+        raise argparse.ArgumentTypeError(f"invalid date {value!r}, expected YYYY-MM-DD")
     return value
 
 
@@ -115,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
     if changed:
         try:
             store.save(path, data)
+        except store.StoreError as exc:
+            return _fail(f"cannot write {path}: {exc}")
         except OSError as exc:
             return _fail(f"cannot write {path}: {exc.strerror or exc}")
 

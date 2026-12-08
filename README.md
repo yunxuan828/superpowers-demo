@@ -42,8 +42,10 @@ One JSON file, chosen in this order:
 2. the `TODO_FILE` environment variable
 3. `~/.todo.json`
 
-Writes are atomic (temporary file, then rename). A file that cannot be parsed
-is reported and never overwritten.
+Writes are atomic (temporary file, then rename), and the data file is kept
+owner-only (`0600`). A file that cannot be parsed is reported and never
+overwritten. The data file must not be a symbolic link — point `--file` or
+`TODO_FILE` at the real file instead.
 
 ### Exit codes
 

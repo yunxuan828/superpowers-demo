@@ -118,14 +118,23 @@ Loading:
   - top level is an object with an integer `next_id` and a list `todos`
   - every todo is an object with integer `id`, string `text`, boolean `done`,
     and `due` that is a string or `null`
-  - `next_id` is greater than every existing `id`
+  - `next_id` is positive and greater than every existing `id`
+  - every `id` is positive and no two todos share one
+  - every string and key in the file can be written back as UTF-8 (a JSON
+    escape such as `"\ud800"` cannot), and the JSON parser accepts every value
+    (no absurdly long integers, no nesting beyond the recursion limit)
 
   (`bool` does not count as an integer here. Unknown extra keys are kept as
   they are.)
+- The path is a symbolic link (dangling or not), or lies under something that
+  is not a directory → `StoreError`. Both `load` and `save` refuse symlinks.
 
-Saving (atomic): write the JSON to `<name>.tmp` in the same directory as the
-target, then `Path.replace()` it over the target. The parent directory is
-created if missing. Only commands that change state save.
+Saving (atomic): write the JSON to a temporary file in the same directory as
+the target, then `os.replace()` it over the target. The temporary file is made
+with `tempfile.mkstemp` — an unpredictable name (`<name>.XXXXXXXX.tmp`),
+created exclusively and owner-only (`0600`) — and is deleted if anything fails
+before the replace. The data file therefore always ends up `0600`. The parent
+directory is created if missing. Only commands that change state save.
 
 ### `store.py` interface
 
@@ -181,9 +190,10 @@ When nothing matches, `list` prints `No todos.` and exits 0.
 | Bad usage: unknown command, missing argument, non-integer id, `--due` not a real `YYYY-MM-DD` date, empty/whitespace-only text, text that is not valid UTF-8, two list flags | argparse usage message | 2 |
 
 `--due` and `text` are validated with argparse `type=` callables, so bad
-values get argparse's standard message and exit code 2. `--due` is validated
-with `datetime.date.fromisoformat` after checking the value is exactly 10
-characters, so `2026-02-30` and `20261210` are both rejected.
+values get argparse's standard message and exit code 2. `--due` must parse
+with `datetime.date.fromisoformat` *and* equal the parsed date's
+`isoformat()`, so `2026-02-30`, `20261210` and the ISO week date `2026-W50-4`
+are all rejected.
 
 `main(argv: list[str] | None = None) -> int` returns the exit code for 0 and 1;
 argparse raises `SystemExit(2)` itself for usage errors.
@@ -192,7 +202,9 @@ argparse raises `SystemExit(2)` itself for usage errors.
 
 - `tests/test_store.py`: operations on in-memory dicts; `load`/`save` against
   `tmp_path` (missing file, round trip, each malformed-file case, non-ASCII text, no
-  `.tmp` file left behind, parent directory created).
+  temporary file left behind — also after a failed replace —, a symlink
+  planted at the old fixed temp name is not written through, `0600`
+  permissions, symlinked data file refused, parent directory created).
 - `tests/test_cli.py`: call `main([...])` with `--file` pointing into
   `tmp_path`, assert on exit code and `capsys` output; path precedence using
   `monkeypatch` for `TODO_FILE` and `HOME`; one `python -m todo_cli`
@@ -236,6 +248,13 @@ something the user agreed to line by line.
 | 27 | A zero-byte or whitespace-only data file counts as an empty list (found while planning). | `touch` and `mktemp` produce such files and they hold nothing that could be lost, so refusing them only gets in the way. |
 | 28 | Whitespace runs inside todo text (newlines, tabs, repeated spaces) collapse to one space (added after the final code review, phase 2). | `list` promises one line per todo; a stored newline broke that. Costs a user any deliberate double spaces or tabs. |
 | 29 | Text that cannot be encoded as UTF-8 is a usage error, exit 2 (added after the final code review, phase 2). | A stray non-UTF-8 byte on the command line otherwise crashed `save` with a traceback and left a `.tmp` file behind. |
+| 30 | The temporary file comes from `tempfile.mkstemp` instead of the fixed `<name>.tmp`, and is removed on failure (Codex review round 1; supersedes decision 17's fixed name). | A fixed name is opened with a plain write, which follows a symlink planted at that name and truncates whatever it points to. |
+| 31 | The data file is always owner-only (`0600`) after a save (Codex review round 1). | The replacement used to take umask-default permissions, so a private `0600` file became world-readable on the first change. Always-`0600` is simpler than copying the old mode and is the right default for personal notes. Costs anyone who deliberately shared the file their group/other bits. |
+| 32 | A data-file path that is a symbolic link is refused by both `load` and `save`, with a clear error (Codex review round 1; the user chose this over resolving the link). | Reading followed the link while saving replaced it, leaving two diverging copies. Costs dotfile-manager users, who must point `--file`/`TODO_FILE` at the real file. |
+| 33 | `load` also rejects ids that are not positive or not unique, a non-positive `next_id`, text that cannot be re-encoded as UTF-8, and values the JSON parser chokes on (Codex review round 1; reverses the phase-2 "leave" on duplicate and non-positive ids). | Duplicate ids made `done`/`remove` act on whichever came first; the others crashed with a traceback instead of the documented `cannot read` error. |
+| 34 | A path under a regular file (`somefile/todo.json`) is a `cannot read` error, not an empty list (Codex review round 1; reverses the phase-1 plan's choice). | `list` printed `No todos.` and exited 0 for a path that can never hold a data file. |
+| 35 | `--due` must round-trip through `date.isoformat()` (Codex review round 1). | Python 3.11+ parses week dates such as `2026-W50-4`, which are exactly 10 characters and slipped past the length check. |
+| 36 | `mark_done` still returns `bool`; `done` looks the todo up a second time (Codex review round 1, declined). | The lookup is over a handful of items; changing the return type would ripple through the store interface and its tests for no user-visible gain. |
 
 ## Left to the builder
 
