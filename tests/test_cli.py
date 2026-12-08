@@ -268,8 +268,8 @@ def test_inaccessible_directory_exits_1(tmp_path, capsys, args):
     assert list(locked.iterdir()) == []
 
 
-def test_add_when_next_id_cannot_grow_exits_1(run, path):
-    content = '{"next_id": ' + "9" * 4300 + ', "todos": []}'
+def test_add_when_next_id_cannot_grow_exits_1(run, path, int_digit_limit):
+    content = '{"next_id": ' + "9" * int_digit_limit + ', "todos": []}'
     path.write_text(content, encoding="utf-8")
     assert run("list") == (0, "No todos.\n", "")
     code, out, err = run("add", "x")
@@ -299,14 +299,27 @@ def test_symlinked_data_file_exits_1(run, path, tmp_path, args, target_exists):
         assert not target.exists()
 
 
+@pytest.mark.parametrize("args", [("list", "--all"), ("add", "x"), ("done", "1")])
+def test_integer_over_the_digit_limit_exits_1_without_traceback(
+    run, path, args, int_digit_limit
+):
+    content = '{"next_id": ' + "9" * (int_digit_limit + 1) + ', "todos": []}'
+    path.write_text(content, encoding="utf-8")
+    code, out, err = run(*args)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {path}: ")
+    assert err.count("\n") == 1
+    assert path.read_text(encoding="utf-8") == content
+    assert [p.name for p in path.parent.iterdir()] == ["todo.json"]
+
+
 @pytest.mark.parametrize(
     "content",
     [
         '{"next_id": 2, "todos": [{"id": 1, "text": "bad\\ud800", "done": false, "due": null}]}',
         '{"next_id": 2, "todos": [{"id": 1, "text": "a", "done": false, "due": null, "x": "\\ud800"}]}',
-        '{"next_id": ' + "9" * 5000 + ', "todos": []}',
     ],
-    ids=["surrogate-text", "surrogate-extra-field", "huge-integer"],
+    ids=["surrogate-text", "surrogate-extra-field"],
 )
 @pytest.mark.parametrize("args", [("list", "--all"), ("add", "x"), ("done", "1")])
 def test_undecodable_json_values_exit_1_without_traceback(run, path, content, args):

@@ -224,7 +224,6 @@ TODO = {"id": 1, "text": "a", "done": False, "due": None}
         json.dumps({"next_id": 2, "todos": [dict(TODO, text="bad\ud800")]}),
         json.dumps({"next_id": 2, "todos": [dict(TODO, note="bad\ud800")]}),
         json.dumps({"next_id": 2, "todos": [{**TODO, "bad\ud800": 1}]}),
-        '{"next_id": ' + "9" * 5000 + ', "todos": []}',
         '{"next_id": 1, "todos": [], "x": ' + "[" * 100000 + "]" * 100000 + "}",
     ],
     ids=lambda content: content[:60],
@@ -270,19 +269,26 @@ def test_load_in_an_inaccessible_directory_raises_store_error(tmp_path):
         locked.chmod(0o755)
 
 
-# The largest next_id the default 4300-digit int/str limit lets json.loads read.
-# Adding one todo pushes it to 4301 digits, which json.dumps cannot write.
-NEXT_ID_AT_LIMIT = '{"next_id": ' + "9" * 4300 + ', "todos": []}'
-
-
-def test_save_reports_an_unwritable_number_as_store_error(tmp_path):
+def test_load_rejects_an_integer_over_the_digit_limit(tmp_path, int_digit_limit):
+    content = '{"next_id": ' + "9" * (int_digit_limit + 1) + ', "todos": []}'
     path = tmp_path / "todo.json"
-    path.write_text(NEXT_ID_AT_LIMIT, encoding="utf-8")
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(store.StoreError):
+        store.load(path)
+    assert path.read_text(encoding="utf-8") == content
+
+
+def test_save_reports_an_unwritable_number_as_store_error(tmp_path, int_digit_limit):
+    # The largest next_id the limit lets json.loads read; adding one todo
+    # pushes it one digit over, which json.dumps cannot write.
+    content = '{"next_id": ' + "9" * int_digit_limit + ', "todos": []}'
+    path = tmp_path / "todo.json"
+    path.write_text(content, encoding="utf-8")
     data = store.load(path)
     store.add(data, "a")
     with pytest.raises(store.StoreError):
         store.save(path, data)
-    assert path.read_text(encoding="utf-8") == NEXT_ID_AT_LIMIT
+    assert path.read_text(encoding="utf-8") == content
     assert [p.name for p in tmp_path.iterdir()] == ["todo.json"]
 
 

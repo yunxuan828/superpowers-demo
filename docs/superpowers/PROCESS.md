@@ -268,5 +268,53 @@ $ PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q
 ```
 
 The three new inaccessible-directory tests are skipped when the suite runs as root
-or on a non-POSIX system; here they ran (108 passed, none skipped). This
-commit has not been independently re-reviewed.
+or on a non-POSIX system; here they ran (108 passed, none skipped). At the
+time of that commit it had not been independently re-reviewed; Codex
+re-reviewed it in round 3 below.
+
+## Codex review round 3
+
+Codex's final re-review confirmed both round-2 Medium fixes (it checked that a
+failing `is_symlink()` gives `cannot read` and an overflowing `next_id` gives
+`cannot write` before anything is written, both exit 1) and found no other
+substantive issue. One Low finding remained, about the tests only.
+
+Skill: `superpowers:receiving-code-review`, loaded earlier in this session and
+followed again. No production code changed, so there was no red-green cycle
+for product behaviour; the finding was reproduced first instead. The
+controlling session did the work itself with no subagents.
+
+| Severity | Finding | Outcome |
+|---|---|---|
+| Low | The two round-2 overflow tests hard-code Python's default 4300-digit integer conversion limit, so they fail when the limit is disabled or raised, and their fixture file fails to load when it is lower | Fixed, and widened: see below |
+
+**Verification.** Running the suite with the limit disabled
+(`python -X int_max_str_digits=0 -m pytest`) gave 6 failed, 102 passed — the
+two tests Codex named plus four it did not: the 5000-digit "integer too large
+to load" cases added in round 1 (one in `tests/test_store.py`, three in
+`tests/test_cli.py`) depend on the ambient limit in the same way. The first
+attempt, with the `PYTHONINTMAXSTRDIGITS=0` environment variable, was not
+permitted to run in this environment, so the `-X` option was used.
+
+**Fix.** A new `tests/conftest.py` fixture, `int_digit_limit`, sets the limit
+to 4300 with `sys.set_int_max_str_digits`, restores the previous value
+afterwards, and skips the test on interpreters that have no such setting. All
+six tests now use it and build their oversized numbers from the fixture's
+value; the four 5000-digit cases moved out of their parametrised lists into
+two tests of their own. The test count is unchanged (four cases removed, four
+added).
+
+**Result**, in the commit that adds this section:
+
+```
+$ PYTHONPATH=src /workspace/superpowers-demo-venv/bin/python -m pytest -q
+........................................................................ [ 66%]
+....................................                                     [100%]
+108 passed in 0.29s
+```
+
+Also 108 passed with `-X int_max_str_digits=0` and with
+`-X int_max_str_digits=1000`. The skip branch for interpreters without the
+setting was not exercised (Python 3.13 here has it). One thing the fixture
+does not cover: `test_python_dash_m_smoke` runs the CLI in a subprocess, but
+it uses no large numbers, so the ambient limit does not affect it.
