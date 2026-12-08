@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import os
+import sys
 from pathlib import Path
 from typing import Mapping
 
@@ -59,23 +60,60 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--pending", action="store_const", const="pending", dest="which")
     lst.set_defaults(which="pending")
 
+    for name, help_text in (("done", "mark a todo done"), ("remove", "remove a todo")):
+        cmd = sub.add_parser(name, help=help_text)
+        cmd.add_argument("id", type=int)
+
+    sub.add_parser("clear-done", help="remove all done todos")
+
     return parser
+
+
+def _dispatch(args: argparse.Namespace, data: dict) -> tuple[list[str], bool]:
+    """Run the command on `data`; return (output lines, whether data changed)."""
+    if args.command == "add":
+        todo = store.add(data, args.text, args.due)
+        return [f"Added {todo['id']}: {todo['text']}"], True
+    if args.command == "list":
+        todos = store.select(data, args.which)
+        return [format_todo(t) for t in todos] or ["No todos."], False
+    if args.command == "done":
+        changed = store.mark_done(data, args.id)  # raises TodoNotFound if absent
+        todo = next(t for t in data["todos"] if t["id"] == args.id)
+        label = "Done" if changed else "Already done"
+        return [f"{label} {todo['id']}: {todo['text']}"], changed
+    if args.command == "remove":
+        todo = store.remove(data, args.id)
+        return [f"Removed {todo['id']}: {todo['text']}"], True
+    count = store.clear_done(data)
+    return [f"Cleared {count} done todo(s)"], True
+
+
+def _fail(message: str) -> int:
+    print(f"todo: {message}", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     path = resolve_path(args.file, os.environ)
-    data = store.load(path)
 
-    if args.command == "add":
-        todo = store.add(data, args.text, args.due)
-        store.save(path, data)
-        print(f"Added {todo['id']}: {todo['text']}")
-    elif args.command == "list":
-        todos = store.select(data, args.which)
-        if todos:
-            for todo in todos:
-                print(format_todo(todo))
-        else:
-            print("No todos.")
+    try:
+        data = store.load(path)
+    except store.StoreError as exc:
+        return _fail(f"cannot read {path}: {exc}")
+
+    try:
+        lines, changed = _dispatch(args, data)
+    except store.TodoNotFound as exc:
+        return _fail(f"no todo with id {exc.todo_id}")
+
+    if changed:
+        try:
+            store.save(path, data)
+        except OSError as exc:
+            return _fail(f"cannot write {path}: {exc.strerror or exc}")
+
+    for line in lines:
+        print(line)
     return 0

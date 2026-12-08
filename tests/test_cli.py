@@ -1,4 +1,8 @@
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -131,3 +135,89 @@ def test_default_is_home_dot_todo_json(tmp_path, monkeypatch, env_value):
         monkeypatch.setenv("TODO_FILE", env_value)
     assert cli.main(["add", "x"]) == 0
     assert (tmp_path / ".todo.json").exists()
+
+
+def test_done_marks_and_is_idempotent(run):
+    run("add", "Buy milk")
+    assert run("done", "1") == (0, "Done 1: Buy milk\n", "")
+    assert run("done", "1") == (0, "Already done 1: Buy milk\n", "")
+    assert run("list", "--done")[1] == "  1 [x] Buy milk\n"
+
+
+def test_remove(run):
+    run("add", "a")
+    run("add", "b")
+    assert run("remove", "1") == (0, "Removed 1: a\n", "")
+    assert run("list", "--all")[1] == "  2 [ ] b\n"
+
+
+def test_clear_done(run):
+    for text in ("a", "b", "c"):
+        run("add", text)
+    run("done", "1")
+    run("done", "3")
+    assert run("clear-done") == (0, "Cleared 2 done todo(s)\n", "")
+    assert run("clear-done") == (0, "Cleared 0 done todo(s)\n", "")
+    assert run("list", "--all")[1] == "  2 [ ] b\n"
+
+
+@pytest.mark.parametrize("command", ["done", "remove"])
+@pytest.mark.parametrize("todo_id", ["7", "0"])
+def test_unknown_id_exits_1(run, path, command, todo_id):
+    run("add", "a")
+    before = path.read_text(encoding="utf-8")
+    assert run(command, todo_id) == (1, "", f"todo: no todo with id {todo_id}\n")
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("command", ["done", "remove"])
+def test_non_integer_id_is_a_usage_error(path, capsys, command):
+    usage_error(capsys, ["--file", str(path), command, "abc"])
+
+
+@pytest.mark.parametrize(
+    "args", [("list",), ("add", "x"), ("done", "1"), ("remove", "1"), ("clear-done",)]
+)
+def test_malformed_file_exits_1_and_is_untouched(run, path, args):
+    path.write_text("{not json", encoding="utf-8")
+    code, out, err = run(*args)
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {path}: ")
+    assert err.count("\n") == 1
+    assert path.read_text(encoding="utf-8") == "{not json"
+
+
+def test_unreadable_file_exits_1(tmp_path, capsys):
+    code = cli.main(["--file", str(tmp_path), "list"])
+    out, err = capsys.readouterr()
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot read {tmp_path}: ")
+
+
+def test_unwritable_file_exits_1(tmp_path, capsys):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("i am a file", encoding="utf-8")
+    target = blocker / "todo.json"
+    code = cli.main(["--file", str(target), "add", "x"])
+    out, err = capsys.readouterr()
+    assert (code, out) == (1, "")
+    assert err.startswith(f"todo: cannot write {target}: ")
+    assert blocker.read_text(encoding="utf-8") == "i am a file"
+
+
+def test_python_dash_m_smoke(tmp_path):
+    path = tmp_path / "todo.json"
+    cmd = [sys.executable, "-m", "todo_cli", "--file", str(path)]
+    root = Path(__file__).resolve().parents[1]
+    kwargs = dict(
+        capture_output=True,
+        text=True,
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root / "src")},
+    )
+    added = subprocess.run(cmd + ["add", "Buy milk"], **kwargs)
+    assert (added.returncode, added.stdout) == (0, "Added 1: Buy milk\n")
+    listed = subprocess.run(cmd + ["list"], **kwargs)
+    assert (listed.returncode, listed.stdout) == (0, "  1 [ ] Buy milk\n")
+    missing = subprocess.run(cmd + ["done", "9"], **kwargs)
+    assert (missing.returncode, missing.stderr) == (1, "todo: no todo with id 9\n")
