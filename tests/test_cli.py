@@ -58,6 +58,16 @@ def test_add_rejects_empty_text(path, capsys, text):
     assert not path.exists()
 
 
+def test_add_collapses_whitespace_to_one_line(run):
+    assert run("add", "  line one\n\tline  two ") == (0, "Added 1: line one line two\n", "")
+    assert run("list")[1] == "  1 [ ] line one line two\n"
+
+
+def test_add_rejects_text_that_is_not_utf8(path, capsys):
+    usage_error(capsys, ["--file", str(path), "add", "bad\udcffbyte"])
+    assert list(path.parent.iterdir()) == []
+
+
 @pytest.mark.parametrize("due", ["2026-02-30", "20261210", "tomorrow", "2026-1-5"])
 def test_add_rejects_bad_due(path, capsys, due):
     usage_error(capsys, ["--file", str(path), "add", "x", "--due", due])
@@ -159,6 +169,17 @@ def test_clear_done(run):
     assert run("clear-done") == (0, "Cleared 2 done todo(s)\n", "")
     assert run("clear-done") == (0, "Cleared 0 done todo(s)\n", "")
     assert run("list", "--all")[1] == "  2 [ ] b\n"
+
+
+def test_clear_done_with_nothing_to_clear_does_not_write(run, path):
+    assert run("clear-done") == (0, "Cleared 0 done todo(s)\n", "")
+    assert not path.exists()
+    run("add", "a")
+    mtime = path.stat().st_mtime_ns
+    content = path.read_bytes()
+    assert run("clear-done") == (0, "Cleared 0 done todo(s)\n", "")
+    assert path.stat().st_mtime_ns == mtime
+    assert path.read_bytes() == content
 
 
 @pytest.mark.parametrize("command", ["done", "remove"])

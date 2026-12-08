@@ -28,7 +28,11 @@ def format_todo(todo: dict) -> str:
 
 
 def _text(value: str) -> str:
-    value = value.strip()
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise argparse.ArgumentTypeError("text must be valid UTF-8") from None
+    value = " ".join(value.split())
     if not value:
         raise argparse.ArgumentTypeError("text must not be empty")
     return value
@@ -86,7 +90,7 @@ def _dispatch(args: argparse.Namespace, data: dict) -> tuple[list[str], bool]:
         todo = store.remove(data, args.id)
         return [f"Removed {todo['id']}: {todo['text']}"], True
     count = store.clear_done(data)
-    return [f"Cleared {count} done todo(s)"], True
+    return [f"Cleared {count} done todo(s)"], count > 0
 
 
 def _fail(message: str) -> int:
