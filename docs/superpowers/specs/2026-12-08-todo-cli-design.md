@@ -1,0 +1,242 @@
+# `todo` CLI — Design
+
+Date: 2026-12-08
+Status: approved (the product setting was confirmed up front; every open point
+was decided autonomously and is recorded under
+[Decisions (made autonomously)](#decisions-made-autonomously))
+
+## Intent
+
+A small command-line todo list, `todo`, built as a worked example of the
+superpowers workflow (brainstorm → spec → plan → TDD implementation → review).
+The tool has to be real enough to exercise the workflow — persistence, error
+paths, a testable seam — and small enough that the whole thing can be read in
+one sitting.
+
+## Goals
+
+- Five commands: `add`, `list`, `done`, `remove`, `clear-done`.
+- Todos persist in one JSON file; writes are atomic.
+- Python 3 standard library only at runtime; pytest for tests.
+- Runnable as `python -m todo_cli`.
+- Every behaviour in this document is covered by a test.
+
+## Non-goals
+
+- Editing a todo's text or due date, un-completing a todo, priorities, tags,
+  search, sorting options, colours, overdue highlighting.
+- Concurrent use by several processes (no file locking).
+- Schema migration, import/export, sync.
+- Publishing to PyPI.
+
+## Anti-goals
+
+- Losing or silently overwriting the user's data. A file the tool cannot
+  understand is never rewritten.
+- Abstraction beyond what five commands need (no plugin system, no storage
+  interface, no class hierarchy).
+
+## Constraints
+
+- Runtime: Python ≥ 3.9, standard library only (`argparse`, `json`, `pathlib`,
+  `datetime`, plus `os`/`sys` for the environment, exit codes and streams).
+- Tests: pytest.
+- Layout: `src/todo_cli/` package, `tests/`, `pyproject.toml`.
+
+## Approaches
+
+**A. One module.** Everything in `src/todo_cli/__main__.py`. Fewest files, but
+the logic can only be tested through argument parsing and captured output, and
+the file mixes three concerns.
+
+**B. Two modules: `store.py` + `cli.py` (chosen).** `store.py` holds loading,
+atomic saving and the five operations as plain functions on plain dicts.
+`cli.py` holds argparse, path resolution, output formatting and exit codes.
+`__main__.py` is a two-line shim. Each half is testable on its own: the store
+with a `tmp_path` file, the CLI by calling `main(argv)` and capturing output.
+
+**C. Layered: dataclass model + repository class + service + CLI.** The
+conventional "proper" structure. For five commands over one JSON file it is
+mostly ceremony, and it breaks the YAGNI constraint.
+
+**Chosen: B.** It is the smallest structure that still gives a clean seam
+between "what happens to the data" and "how the user talks to it". A is
+harder to test; C is over-built.
+
+## Design
+
+### Layout
+
+```
+pyproject.toml
+src/todo_cli/__init__.py     # empty apart from a docstring
+src/todo_cli/__main__.py     # from .cli import main; raise SystemExit(main())
+src/todo_cli/store.py        # data file + operations
+src/todo_cli/cli.py          # argparse, output, exit codes
+tests/test_store.py
+tests/test_cli.py
+```
+
+`pyproject.toml` uses the setuptools backend with the `src` layout, declares
+the console script `todo = "todo_cli.cli:main"`, and sets
+`[tool.pytest.ini_options] pythonpath = ["src"]` so `pytest` works from a
+fresh checkout without installing the package.
+
+### Data file
+
+Path, highest priority first:
+
+1. `--file PATH`
+2. environment variable `TODO_FILE` (ignored when empty)
+3. `~/.todo.json`
+
+Format (UTF-8, `indent=2`, `ensure_ascii=False`, trailing newline):
+
+```json
+{
+  "next_id": 3,
+  "todos": [
+    {"id": 1, "text": "Buy milk", "done": false, "due": "2026-12-10"},
+    {"id": 2, "text": "Write report", "done": true, "due": null}
+  ]
+}
+```
+
+- `id`: positive integer, assigned from `next_id`, which then increments. Ids
+  are never reused, even after `remove` or `clear-done`.
+- `due`: `"YYYY-MM-DD"` or `null`.
+- `todos` stays in insertion order, which is also ascending id order.
+
+Loading:
+
+- File does not exist, or exists but is empty or whitespace-only → empty state
+  `{"next_id": 1, "todos": []}`. Nothing is written until a command changes
+  something.
+- File exists but cannot be read, is not valid UTF-8 JSON, or fails any of the
+  checks below → `StoreError` with a one-line reason. The file is left
+  untouched.
+  - top level is an object with an integer `next_id` and a list `todos`
+  - every todo is an object with integer `id`, string `text`, boolean `done`,
+    and `due` that is a string or `null`
+  - `next_id` is greater than every existing `id`
+
+  (`bool` does not count as an integer here. Unknown extra keys are kept as
+  they are.)
+
+Saving (atomic): write the JSON to `<name>.tmp` in the same directory as the
+target, then `Path.replace()` it over the target. The parent directory is
+created if missing. Only commands that change state save.
+
+### `store.py` interface
+
+```python
+class StoreError(Exception): ...          # unreadable / malformed data file
+class TodoNotFound(Exception): ...        # carries the missing id
+
+def load(path: Path) -> dict
+def save(path: Path, data: dict) -> None
+def add(data: dict, text: str, due: str | None = None) -> dict   # the new todo
+def mark_done(data: dict, todo_id: int) -> bool   # False if it was already done
+def remove(data: dict, todo_id: int) -> dict      # the removed todo
+def clear_done(data: dict) -> int                 # how many were removed
+def select(data: dict, which: str) -> list[dict]  # "pending" | "done" | "all"
+```
+
+The operations mutate `data` in place and do no I/O; `load`/`save` are the
+only functions that touch the filesystem. `mark_done` and `remove` raise
+`TodoNotFound` for an unknown id.
+
+### Commands
+
+`--file` is a top-level option and goes before the command:
+`todo [--file PATH] <command> ...`. Running `todo` with no command is a usage
+error (argparse usage message, exit 2).
+
+| Command | Behaviour | stdout |
+|---|---|---|
+| `add <text> [--due YYYY-MM-DD]` | Appends a pending todo. `text` is one argument (quote it); surrounding whitespace is stripped. | `Added 3: Buy milk` |
+| `list [--all \| --done \| --pending]` | Shows matching todos in id order. Default is `--pending`. The three flags are mutually exclusive. | see below |
+| `done <id>` | Marks the todo done. Already done → no change, still exit 0. | `Done 3: Buy milk` / `Already done 3: Buy milk` |
+| `remove <id>` | Deletes the todo, done or not. | `Removed 3: Buy milk` |
+| `clear-done` | Deletes every done todo. | `Cleared 2 done todo(s)` (also with 0) |
+
+`list` output, one line per todo — id right-aligned to width 3, checkbox,
+text, optional due date:
+
+```
+  1 [ ] Buy milk (due 2026-12-10)
+  2 [x] Write report
+```
+
+When nothing matches, `list` prints `No todos.` and exits 0.
+
+### Errors and exit codes
+
+| Situation | stderr | Exit |
+|---|---|---|
+| Success | — | 0 |
+| Unknown id for `done` / `remove` | `todo: no todo with id 7` | 1 |
+| Data file unreadable or malformed | `todo: cannot read <path>: <reason>` | 1 |
+| Data file cannot be written (`OSError`) | `todo: cannot write <path>: <reason>` | 1 |
+| Bad usage: unknown command, missing argument, non-integer id, `--due` not a real `YYYY-MM-DD` date, empty/whitespace-only text, two list flags | argparse usage message | 2 |
+
+`--due` and `text` are validated with argparse `type=` callables, so bad
+values get argparse's standard message and exit code 2. `--due` is validated
+with `datetime.date.fromisoformat` after checking the value is exactly 10
+characters, so `2026-02-30` and `20261210` are both rejected.
+
+`main(argv: list[str] | None = None) -> int` returns the exit code for 0 and 1;
+argparse raises `SystemExit(2)` itself for usage errors.
+
+### Testing
+
+- `tests/test_store.py`: operations on in-memory dicts; `load`/`save` against
+  `tmp_path` (missing file, round trip, each malformed-file case, non-ASCII text, no
+  `.tmp` file left behind, parent directory created).
+- `tests/test_cli.py`: call `main([...])` with `--file` pointing into
+  `tmp_path`, assert on exit code and `capsys` output; path precedence using
+  `monkeypatch` for `TODO_FILE` and `HOME`; one `python -m todo_cli`
+  subprocess smoke test.
+- No test touches the real `~/.todo.json`.
+
+## Decisions (made autonomously)
+
+The product setting was confirmed by the user in advance, with the instruction
+to settle everything else without asking. Each call below is mine, not
+something the user agreed to line by line.
+
+| # | Decision | Reason |
+|---|---|---|
+| 1 | Approach B: `store.py` + `cli.py`. | Smallest split that keeps data logic testable without going through argparse. See Approaches. |
+| 2 | Todos are plain dicts, not dataclasses. | They go straight to and from JSON; a model class would add conversion code and nothing else. |
+| 3 | Ids come from a stored `next_id` and are never reused. | With `max(id)+1`, removing the newest todo and adding another hands out the same id again, so a stale `todo done 3` hits the wrong item. One extra field avoids it. |
+| 4 | `list` defaults to pending only. | The everyday question is "what's left?". `--all` and `--done` cover the rest. `--pending` exists only to make the default explicit. |
+| 5 | List order is id order; no sorting by due date. | Predictable and free. Sorting options are not in the setting (YAGNI). |
+| 6 | No `created_at` / `done_at` timestamps. | No command shows or uses them. They would also force clock injection in tests. |
+| 7 | `--due` is stored and displayed only; no overdue marker. | Not in the setting; needs "today" and therefore a clock seam. Easy to add later. |
+| 8 | `add` takes the text as one quoted argument. | Matches `add <text>` in the setting and avoids ambiguity with `--due`. |
+| 9 | Empty or whitespace-only text is a usage error (exit 2). | An empty todo is never intended. |
+| 10 | `done` on an already-done todo succeeds (exit 0) with an "Already done" message. | The end state is what the user asked for; failing would break scripts for no benefit. |
+| 11 | `remove` and `clear-done` do not ask for confirmation. | Interactive prompts complicate scripting and tests; the commands are explicit. |
+| 12 | Unknown id → exit 1; usage errors → exit 2. | Follows the common convention and argparse's own exit code. |
+| 13 | A malformed data file is an error and is never overwritten. | Treating it as empty would destroy the user's data on the next write. |
+| 14 | A missing data file is an empty list, and read-only commands do not create it. | First run should just work; `list` should not leave files behind. |
+| 15 | Precedence `--file` > `TODO_FILE` > `~/.todo.json`; an empty `TODO_FILE` counts as unset. | Explicit flag beats ambient environment beats default. |
+| 16 | `--file` is a top-level option placed before the command. | One definition instead of repeating it on five subparsers. |
+| 17 | Temp file is `<name>.tmp` beside the target, replaced with `Path.replace`. | Same directory guarantees the same filesystem, so the rename is atomic. A fixed name is enough because concurrent use is a non-goal. |
+| 18 | No `fsync` before the rename. | Guards against crashes mid-write, which is the stated requirement; power-loss durability is out of scope for a demo tool. |
+| 19 | JSON written with `ensure_ascii=False`, UTF-8, `indent=2`. | The file stays human-readable, including non-ASCII text. |
+| 20 | No `version` field in the file. | Schema migration is a non-goal; add it when a second format exists. |
+| 21 | Console script `todo` declared in `pyproject.toml` in addition to `python -m todo_cli`. | One line, and it makes the tool's stated name real after `pip install -e .`. |
+| 22 | pytest `pythonpath = ["src"]` instead of requiring an editable install. | Tests run from a fresh checkout with only pytest installed. |
+| 23 | Python ≥ 3.9. | Oldest version where everything used here works with `from __future__ import annotations`; nothing needs newer. |
+| 24 | The spec is not committed in this phase. | The user asked for no commits in phase 1 (spec + plan), which overrides the usual "commit the spec" step. The restriction was stated for phase 1 only, so the plan keeps its per-task commit steps, but whoever executes it must have the user's go-ahead to commit first. |
+| 25 | `load` validates the shape of every todo and that `next_id` is above every id (raised by the builder check). | A hand-edited file with a bad entry should give the documented `cannot read` error, not a traceback, and a low `next_id` would hand out a duplicate id, which decision 3 exists to prevent. |
+| 26 | `.process-logs/` is not part of the project and is never staged. | It was in the repo before this work and is not ours; commits name their files explicitly instead of `git add -A`. |
+| 27 | A zero-byte or whitespace-only data file counts as an empty list (found while planning). | `touch` and `mktemp` produce such files and they hold nothing that could be lost, so refusing them only gets in the way. |
+
+## Left to the builder
+
+- Exact argparse help strings and docstrings.
+- Private helper names inside `store.py` and `cli.py`.
+- How tests are grouped within the two test files.
